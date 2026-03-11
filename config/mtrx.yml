@@ -1,0 +1,20 @@
+log:
+  level: info
+  format: pretty
+
+api:
+  address: "0.0.0.0:9090"
+  enabled: true
+
+rtsp:
+  address: ":8554"
+  encryption: false
+
+webrtc:
+  address: ":8889"
+  ice_servers:
+    - "stun:stun.l.google.com:19302"
+
+paths:
+  test-cam:
+    source: publisher

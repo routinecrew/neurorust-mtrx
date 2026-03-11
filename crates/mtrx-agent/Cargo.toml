@@ -1,0 +1,20 @@
+[package]
+name = "mtrx-agent"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mtrx-core = { path = "../mtrx-core" }
+tokio = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tracing-subscriber = { workspace = true }

@@ -1,0 +1,18 @@
+[package]
+name = "mtrx-server-rtsp"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mtrx-core = { path = "../mtrx-core" }
+tokio = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tracing-subscriber = { workspace = true }
