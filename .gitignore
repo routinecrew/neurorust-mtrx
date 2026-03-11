@@ -1,0 +1,13 @@
+# Build
+/target/
+
+# Claude Code
+CLAUDE.md
+
+# Skills (agent instructions)
+skills/
+
+# Design documents
+DESIGN.md
+PARALLEL_DEV_GUIDE.md
+RUST_CONVENTION.md
