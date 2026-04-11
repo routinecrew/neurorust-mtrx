@@ -28,11 +28,17 @@ pub struct SessionStore {
     sessions: RwLock<HashMap<String, ManagedSession>>,
 }
 
-impl SessionStore {
-    pub fn new() -> Self {
+impl Default for SessionStore {
+    fn default() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
         }
+    }
+}
+
+impl SessionStore {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// 세션 등록
@@ -82,6 +88,26 @@ impl SessionStore {
             .filter(|s| s.kind == kind)
             .count()
     }
+
+    /// 특정 경로에 Publisher 세션이 존재하는지 확인
+    pub async fn has_publisher_for_path(&self, path: &str) -> bool {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .any(|s| s.path == path && s.kind == SessionKind::Publisher)
+    }
+
+    /// 특정 경로의 Publisher 세션 ID 목록
+    pub async fn publishers_for_path(&self, path: &str) -> Vec<String> {
+        self.sessions
+            .read()
+            .await
+            .values()
+            .filter(|s| s.path == path && s.kind == SessionKind::Publisher)
+            .map(|s| s.session_id.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -105,5 +131,18 @@ mod tests {
     fn test_session_kind_eq() {
         assert_eq!(SessionKind::Publisher, SessionKind::Publisher);
         assert_ne!(SessionKind::Publisher, SessionKind::Reader);
+    }
+
+    #[tokio::test]
+    async fn test_has_publisher_for_path_empty() {
+        let store = SessionStore::new();
+        assert!(!store.has_publisher_for_path("cam-01").await);
+    }
+
+    #[tokio::test]
+    async fn test_publishers_for_path_empty() {
+        let store = SessionStore::new();
+        let pubs = store.publishers_for_path("cam-01").await;
+        assert!(pubs.is_empty());
     }
 }

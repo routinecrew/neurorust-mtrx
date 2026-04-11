@@ -16,3 +16,22 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 notify = "7"
 regex = "1"
+jsonwebtoken = "9"
+reqwest = { workspace = true }
+glob-match = "0.2"
+chrono = { workspace = true }
+bcrypt = { workspace = true }
+dashmap = { workspace = true }
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+bytes = { workspace = true }
+tokio = { version = "1", features = ["full"] }
+
+[[bench]]
+name = "stream_bench"
+harness = false
+
+[[bench]]
+name = "path_bench"
+harness = false

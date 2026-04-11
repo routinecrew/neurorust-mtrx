@@ -11,3 +11,8 @@ pub mod zone;
 pub mod rule_engine;
 pub mod action;
 pub mod tap;
+
+#[cfg(feature = "onnx")]
+pub mod onnx_detector;
+#[cfg(feature = "onnx")]
+pub mod decoder;

@@ -3,6 +3,10 @@ name = "mtrx-agent"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+default = []
+onnx = ["ort", "image", "ndarray", "openh264"]
+
 [dependencies]
 mtrx-core = { path = "../mtrx-core" }
 tokio = { workspace = true }
@@ -15,6 +19,19 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true }
 
+# ONNX 추론 (feature-gated)
+ort = { version = "2.0.0-rc.12", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"], optional = true }
+ndarray = { version = "0.16", optional = true }
+
+# H264 디코딩 (feature-gated, onnx와 함께 사용)
+openh264 = { version = "0.6", optional = true }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 tracing-subscriber = { workspace = true }
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "rule_engine_bench"
+harness = false

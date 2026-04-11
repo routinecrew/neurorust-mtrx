@@ -14,6 +14,9 @@ pub mod stream;
 pub mod path;
 pub mod path_manager;
 pub mod auth;
+pub mod metrics;
+pub mod source_puller;
+pub mod hooks;
 
 // 자주 사용되는 타입 re-export
 pub use contracts::{
@@ -29,10 +32,13 @@ pub use contracts::{
     MtrxConfig, PathConfig,
     // AI 타입
     Detection, BoundingBox, AgentEvent, ActionType,
+    // API 인증/설정 타입
+    ApiAuthConfig, ApiAuthUser, ApiRole, CorsConfig, RateLimitConfig,
 };
 
 pub use config::ConfigManager;
 pub use stream::Stream;
 pub use path::Path;
 pub use path_manager::PathManager;
-pub use auth::{AuthManager, AuthMethod, AuthAction};
+pub use auth::{AuthManager, AuthAction, verify_password};
+pub use metrics::Metrics;

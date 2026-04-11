@@ -21,11 +21,17 @@ pub struct MockPathRegistry {
     paths: RwLock<HashMap<String, MockPath>>,
 }
 
-impl MockPathRegistry {
-    pub fn new() -> Self {
+impl Default for MockPathRegistry {
+    fn default() -> Self {
         Self {
             paths: RwLock::new(HashMap::new()),
         }
+    }
+}
+
+impl MockPathRegistry {
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// 가짜 비디오 스트림을 등록한다
@@ -39,6 +45,7 @@ impl MockPathRegistry {
             height: Some(1080),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }];
 
         let tx = sender.clone();
@@ -47,9 +54,10 @@ impl MockPathRegistry {
             loop {
                 let unit = MediaUnit {
                     pts,
+                    dts: None,
                     track_id: 0,
                     codec: CodecType::H264,
-                    keyframe: pts % 30 == 0,
+                    keyframe: pts.is_multiple_of(30),
                     payload: Bytes::from(vec![0u8; 1024]),
                 };
                 if tx.send(Arc::new(unit)).is_err() {
@@ -122,7 +130,7 @@ pub fn mock_event_bus() -> broadcast::Sender<AgentEvent> {
             let event = AgentEvent {
                 path: PathId("test-cam-01".to_string()),
                 timestamp_ms: ts,
-                event_type: if seq % 3 == 0 {
+                event_type: if seq.is_multiple_of(3) {
                     "person_detected".to_string()
                 } else {
                     "vehicle_detected".to_string()

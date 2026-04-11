@@ -14,13 +14,32 @@ pub async fn get_config(State(state): State<AppState>) -> Json<MtrxConfig> {
     Json(config.clone())
 }
 
+/// API PATCH로 변경 불가한 필드
+const BLOCKED_FIELDS: &[&str] = &["auth", "api_auth"];
+
 /// PATCH /v1/config — 설정 부분 업데이트
 ///
 /// JSON merge patch: 전달된 필드만 덮어쓴다.
+/// `auth`, `api_auth` 필드는 보안상 API로 변경할 수 없다.
 pub async fn patch_config(
     State(state): State<AppState>,
     Json(patch): Json<serde_json::Value>,
 ) -> Result<Json<MtrxConfig>, (StatusCode, Json<ConfigErrorResponse>)> {
+    // 차단 필드 확인
+    if let Some(obj) = patch.as_object() {
+        for field in BLOCKED_FIELDS {
+            if obj.contains_key(*field) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(ConfigErrorResponse {
+                        result: false,
+                        message: format!("field '{field}' cannot be modified via API"),
+                    }),
+                ));
+            }
+        }
+    }
+
     let mut config = state.config.write().await;
 
     // 현재 설정을 JSON으로 변환 → merge → 역직렬화
@@ -81,8 +100,13 @@ pub async fn patch_path_config(
 
     let path_config = config.paths.entry(name.clone()).or_insert_with(|| PathConfig {
         source: None,
+        fallback_source: None,
         record: None,
         agent: None,
+        hooks: None,
+        relay: None,
+        live: None,
+        global_live: None,
     });
 
     let mut current = serde_json::to_value(&*path_config).map_err(|e| {
@@ -106,6 +130,21 @@ pub async fn patch_path_config(
             }),
         )
     })?;
+
+    // ExternalCommand 차단: agent.rules에 ExternalCommand가 있으면 거부
+    if let Some(agent) = &updated.agent {
+        for rule in &agent.rules {
+            if matches!(rule.action, crate::contracts::ActionType::ExternalCommand { .. }) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(ConfigErrorResponse {
+                        result: false,
+                        message: "ExternalCommand actions cannot be set via API".to_string(),
+                    }),
+                ));
+            }
+        }
+    }
 
     *path_config = updated.clone();
     tracing::info!(path = %name, "path config updated");

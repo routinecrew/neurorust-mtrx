@@ -1,10 +1,49 @@
+[package]
+name = "agentic-mtrx"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+default = []
+onnx = ["mtrx-agent/onnx"]
+
+[[bin]]
+name = "agentic-mtrx"
+path = "src/main.rs"
+
+[dependencies]
+mtrx-core = { path = "crates/mtrx-core" }
+mtrx-server-rtsp = { path = "crates/mtrx-server-rtsp" }
+mtrx-server-webrtc = { path = "crates/mtrx-server-webrtc" }
+mtrx-agent = { path = "crates/mtrx-agent" }
+mtrx-api = { path = "crates/mtrx-api" }
+mtrx-record = { path = "crates/mtrx-record" }
+mtrx-server-rtmp = { path = "crates/mtrx-server-rtmp" }
+mtrx-server-hls = { path = "crates/mtrx-server-hls" }
+mtrx-server-srt = { path = "crates/mtrx-server-srt" }
+mtrx-relay = { path = "crates/mtrx-relay" }
+mtrx-live = { path = "crates/mtrx-live" }
+mtrx-platform = { path = "crates/mtrx-platform" }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+axum = { workspace = true }
+
 [workspace]
 members = [
     "crates/mtrx-core",
     "crates/mtrx-server-rtsp",
     "crates/mtrx-server-webrtc",
+    "crates/mtrx-server-hls",
+    "crates/mtrx-server-rtmp",
+    "crates/mtrx-server-srt",
     "crates/mtrx-agent",
     "crates/mtrx-api",
+    "crates/mtrx-record",
+    "crates/mtrx-relay",
+    "crates/mtrx-live",
+    "crates/mtrx-platform",
 ]
 resolver = "2"
 
@@ -19,10 +58,17 @@ anyhow = "1"
 thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-axum = { version = "0.7", features = ["macros"] }
+axum = { version = "0.7", features = ["macros", "ws"] }
 axum-extra = { version = "0.9", features = ["typed-header"] }
 tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["cors", "fs", "trace"] }
 reqwest = { version = "0.12", features = ["json"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+bcrypt = "0.15"
+dashmap = "6"
+base64 = "0.22"
+
+[dev-dependencies]
+bytes = "1"
+serde_yaml = "0.9"

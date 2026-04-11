@@ -88,8 +88,13 @@ mod tests {
     fn test_path_config() -> PathConfig {
         PathConfig {
             source: Some("publisher".to_string()),
+            fallback_source: None,
             record: None,
             agent: None,
+            hooks: None,
+            relay: None,
+            live: None,
+            global_live: None,
         }
     }
 
@@ -102,6 +107,7 @@ mod tests {
             height: Some(1080),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }]
     }
 
@@ -152,6 +158,7 @@ mod tests {
             height: Some(2160),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }];
         let _sender2 = path.set_publisher(tracks2).await;
         let stream2 = path.stream().await.expect("stream should exist");

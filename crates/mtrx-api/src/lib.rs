@@ -5,6 +5,7 @@
 
 pub mod contracts;
 pub mod handler;
+pub mod middleware;
 pub mod mock;
 pub mod routes;
 pub mod state;
@@ -14,6 +15,7 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 
 use contracts::{AgentEvent, MtrxConfig, PathRegistry};
+use mtrx_core::metrics::Metrics;
 use state::AppState;
 use store::{EventStore, InMemoryEventStore};
 
@@ -23,6 +25,7 @@ pub struct ApiServer {
     event_tx: broadcast::Sender<AgentEvent>,
     config: MtrxConfig,
     event_store_capacity: usize,
+    metrics: Arc<Metrics>,
 }
 
 impl ApiServer {
@@ -37,6 +40,23 @@ impl ApiServer {
             event_tx,
             config,
             event_store_capacity: 10_000,
+            metrics: Metrics::new(),
+        }
+    }
+
+    /// 외부에서 생성한 Metrics를 공유하는 API 서버 빌더
+    pub fn with_metrics(
+        registry: Arc<dyn PathRegistry>,
+        event_tx: broadcast::Sender<AgentEvent>,
+        config: MtrxConfig,
+        metrics: Arc<Metrics>,
+    ) -> Self {
+        Self {
+            registry,
+            event_tx,
+            config,
+            event_store_capacity: 10_000,
+            metrics,
         }
     }
 
@@ -46,13 +66,108 @@ impl ApiServer {
         self
     }
 
+    /// 공유 Metrics 인스턴스 반환
+    pub fn metrics(&self) -> Arc<Metrics> {
+        self.metrics.clone()
+    }
+
     /// AppState 생성
     pub fn build_state(&self) -> AppState {
+        let api_auth = self.config.api_auth.clone().map(Arc::new);
+        let rate_limiter = self.config.api.as_ref()
+            .and_then(|a| a.rate_limit.as_ref())
+            .map(|rl| Arc::new(middleware::RateLimiter::new(rl.requests_per_second, rl.burst)));
+
         AppState {
             registry: self.registry.clone(),
             event_tx: self.event_tx.clone(),
             event_store: InMemoryEventStore::new(self.event_store_capacity),
             config: Arc::new(RwLock::new(self.config.clone())),
+            metrics: self.metrics.clone(),
+            recording_manager: None,
+            live_manager: None,
+            global_live_orchestrator: None,
+            chat_rooms: Some(Arc::new(handler::chat::ChatRoomManager::new())),
+            api_auth,
+            rate_limiter,
+        }
+    }
+
+    /// RecordingManager가 연동된 AppState 생성
+    pub fn build_state_with_recording(
+        &self,
+        recording_manager: Arc<mtrx_record::RecordingManager>,
+    ) -> AppState {
+        let api_auth = self.config.api_auth.clone().map(Arc::new);
+        let rate_limiter = self.config.api.as_ref()
+            .and_then(|a| a.rate_limit.as_ref())
+            .map(|rl| Arc::new(middleware::RateLimiter::new(rl.requests_per_second, rl.burst)));
+
+        AppState {
+            registry: self.registry.clone(),
+            event_tx: self.event_tx.clone(),
+            event_store: InMemoryEventStore::new(self.event_store_capacity),
+            config: Arc::new(RwLock::new(self.config.clone())),
+            metrics: self.metrics.clone(),
+            recording_manager: Some(recording_manager),
+            live_manager: None,
+            global_live_orchestrator: None,
+            chat_rooms: Some(Arc::new(handler::chat::ChatRoomManager::new())),
+            api_auth,
+            rate_limiter,
+        }
+    }
+
+    /// RecordingManager + LiveManager가 연동된 AppState 생성
+    pub fn build_state_full(
+        &self,
+        recording_manager: Arc<mtrx_record::RecordingManager>,
+        live_manager: Arc<mtrx_live::LiveManager>,
+    ) -> AppState {
+        let api_auth = self.config.api_auth.clone().map(Arc::new);
+        let rate_limiter = self.config.api.as_ref()
+            .and_then(|a| a.rate_limit.as_ref())
+            .map(|rl| Arc::new(middleware::RateLimiter::new(rl.requests_per_second, rl.burst)));
+
+        AppState {
+            registry: self.registry.clone(),
+            event_tx: self.event_tx.clone(),
+            event_store: InMemoryEventStore::new(self.event_store_capacity),
+            config: Arc::new(RwLock::new(self.config.clone())),
+            metrics: self.metrics.clone(),
+            recording_manager: Some(recording_manager),
+            live_manager: Some(live_manager),
+            global_live_orchestrator: None,
+            chat_rooms: Some(Arc::new(handler::chat::ChatRoomManager::new())),
+            api_auth,
+            rate_limiter,
+        }
+    }
+
+    /// RecordingManager + LiveManager + GlobalLiveOrchestrator가 연동된 AppState 생성
+    pub fn build_state_with_global_live(
+        &self,
+        recording_manager: Arc<mtrx_record::RecordingManager>,
+        live_manager: Arc<mtrx_live::LiveManager>,
+        orchestrator: Arc<mtrx_live::GlobalLiveOrchestrator>,
+    ) -> AppState {
+        let api_auth = self.config.api_auth.clone().map(Arc::new);
+        let rate_limiter = self.config.api.as_ref()
+            .and_then(|a| a.rate_limit.as_ref())
+            .map(|rl| Arc::new(middleware::RateLimiter::new(rl.requests_per_second, rl.burst)));
+
+        AppState {
+            registry: self.registry.clone(),
+            event_tx: self.event_tx.clone(),
+            event_store: InMemoryEventStore::new(self.event_store_capacity),
+            config: Arc::new(RwLock::new(self.config.clone())),
+            metrics: self.metrics.clone(),
+            recording_manager: Some(recording_manager),
+            live_manager: Some(live_manager),
+            global_live_orchestrator: Some(orchestrator),
+            chat_rooms: Some(Arc::new(handler::chat::ChatRoomManager::new())),
+            api_auth,
+            rate_limiter,
         }
     }
 
@@ -118,6 +233,22 @@ mod tests {
         let state = server.build_state();
         let router = routes::api_router(state.clone());
         (router, state)
+    }
+
+    #[tokio::test]
+    async fn test_prometheus_metrics() {
+        let app = test_app();
+        let req = Request::get("/v1/metrics/prometheus")
+            .body(Body::empty())
+            .expect("request");
+        let res = app.oneshot(req).await.expect("response");
+
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = res.into_body().collect().await.expect("body").to_bytes();
+        let text = String::from_utf8(body.to_vec()).expect("utf8");
+        assert!(text.contains("mtrx_streams_active"));
+        assert!(text.contains("mtrx_detections_total"));
+        assert!(text.contains("# TYPE"));
     }
 
     #[tokio::test]

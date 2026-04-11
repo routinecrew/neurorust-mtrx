@@ -46,6 +46,7 @@ impl MockPathRegistry {
             height: Some(1080),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }];
 
         // 주기적으로 가짜 MediaUnit 발행
@@ -55,6 +56,7 @@ impl MockPathRegistry {
             loop {
                 let unit = MediaUnit {
                     pts,
+                    dts: None,
                     track_id: 0,
                     codec: CodecType::H264,
                     keyframe: pts % 30 == 0,

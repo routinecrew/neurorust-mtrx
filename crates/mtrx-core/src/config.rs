@@ -36,7 +36,7 @@ impl ConfigManager {
     }
 
     /// 문자열에서 직접 설정을 파싱하여 생성한다 (테스트용).
-    pub fn from_str(yaml: &str) -> Result<Self> {
+    pub fn parse_yaml(yaml: &str) -> Result<Self> {
         let config: MtrxConfig = serde_yaml::from_str(yaml)
             .context("failed to parse config yaml")?;
 
@@ -239,14 +239,14 @@ paths:
 
     #[tokio::test]
     async fn test_config_manager_from_str() {
-        let mgr = ConfigManager::from_str(TEST_YAML).expect("load failed");
+        let mgr = ConfigManager::parse_yaml(TEST_YAML).expect("load failed");
         let config = mgr.current().await;
         assert_eq!(config.paths.len(), 2);
     }
 
     #[tokio::test]
     async fn test_config_manager_subscribe() {
-        let mgr = ConfigManager::from_str(TEST_YAML).expect("load failed");
+        let mgr = ConfigManager::parse_yaml(TEST_YAML).expect("load failed");
         let rx = mgr.subscribe();
         let config = rx.borrow().clone();
         assert_eq!(config.paths.len(), 2);
@@ -254,7 +254,7 @@ paths:
 
     #[tokio::test]
     async fn test_config_manager_load_file() {
-        let dir = std::env::temp_dir().join("mtrx-test-config");
+        let dir = std::env::temp_dir().join(format!("mtrx-test-config-{}", std::process::id()));
         std::fs::create_dir_all(&dir).ok();
         let path = dir.join("test-mtrx.yml");
         std::fs::write(&path, TEST_YAML).expect("write failed");

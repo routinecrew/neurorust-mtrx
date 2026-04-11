@@ -14,6 +14,9 @@ use crate::detector::Detector;
 use crate::rule_engine::{EvalContext, RuleEngine};
 use crate::zone::Zone;
 
+#[cfg(feature = "onnx")]
+use crate::decoder::FrameDecoder;
+
 /// 스트림에 연결된 AI 에이전트 탭
 ///
 /// 스트림에서 프레임을 수신하고, 설정된 간격으로 샘플링하여
@@ -26,6 +29,8 @@ pub struct AgentTap {
     rule_engine: Arc<Mutex<RuleEngine>>,
     dispatcher: Arc<ActionDispatcher>,
     zones: Vec<Zone>,
+    #[cfg(feature = "onnx")]
+    frame_decoder: Arc<Mutex<FrameDecoder>>,
 }
 
 impl AgentTap {
@@ -58,6 +63,8 @@ impl AgentTap {
             rule_engine: Arc::new(Mutex::new(rule_engine)),
             dispatcher,
             zones,
+            #[cfg(feature = "onnx")]
+            frame_decoder: Arc::new(Mutex::new(FrameDecoder::new()?)),
         })
     }
 
@@ -101,10 +108,37 @@ impl AgentTap {
                     let codec = unit.codec.clone();
                     let zones = self.zones.clone();
                     let no_detection_elapsed = last_detection_time.elapsed().as_secs_f64();
+                    #[cfg(feature = "onnx")]
+                    let frame_decoder = self.frame_decoder.clone();
 
                     tokio::spawn(async move {
-                        // 1. 감지
-                        let detections = match detector.detect(&payload, &codec).await {
+                        // 1-a. ONNX: H264 → RGB 디코딩 후 감지
+                        #[cfg(feature = "onnx")]
+                        let detect_payload = {
+                            let mut decoder = frame_decoder.lock().await;
+                            match decoder.decode(&payload, &codec) {
+                                Ok(Some(frame)) => frame.to_payload(),
+                                Ok(None) => {
+                                    // 디코딩 불가능한 NAL (SPS/PPS 등) → 스킵
+                                    return;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        path = %path.0,
+                                        error = %e,
+                                        "frame decode failed, skipping"
+                                    );
+                                    return;
+                                }
+                            }
+                        };
+
+                        // 1-b. non-ONNX: 원본 payload 그대로 사용
+                        #[cfg(not(feature = "onnx"))]
+                        let detect_payload = payload;
+
+                        // 2. 감지
+                        let detections = match detector.detect(&detect_payload, &codec).await {
                             Ok(d) => d,
                             Err(e) => {
                                 tracing::error!(

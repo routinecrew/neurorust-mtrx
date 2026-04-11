@@ -15,6 +15,7 @@ pub mod contracts;
 pub mod mock;
 pub mod codec;
 pub mod peer;
+pub mod rtp_packetizer;
 pub mod session;
 pub mod signal;
 
@@ -168,6 +169,7 @@ mod tests {
             height: Some(480),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }];
 
         let sender = registry.publish("test-path", tracks).await.expect("publish failed");

@@ -93,6 +93,7 @@ mod tests {
                 height: Some(1080),
                 sample_rate: None,
                 channels: None,
+                extra_data: None,
             },
             TrackInfo {
                 track_id: 1,
@@ -102,6 +103,7 @@ mod tests {
                 height: None,
                 sample_rate: Some(48000),
                 channels: Some(2),
+                extra_data: None,
             },
         ]
     }
@@ -109,6 +111,7 @@ mod tests {
     fn test_unit(pts: u64) -> MediaUnit {
         MediaUnit {
             pts,
+            dts: None,
             track_id: 0,
             codec: CodecType::H264,
             keyframe: pts == 0,

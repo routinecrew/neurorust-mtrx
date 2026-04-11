@@ -1,0 +1,20 @@
+[package]
+name = "mtrx-server-hls"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mtrx-core = { path = "../mtrx-core" }
+tokio = { workspace = true }
+bytes = { workspace = true }
+async-trait = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+axum = { workspace = true }
+tower-http = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full", "test-util"] }
+tower = { version = "0.4", features = ["util"] }
+http-body-util = "0.1"

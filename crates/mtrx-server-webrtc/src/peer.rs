@@ -184,23 +184,29 @@ pub async fn create_publisher(
                 "receiving remote track"
             );
 
-            let mut pts = 0u64;
             let mut buf = vec![0u8; 1500];
             loop {
                 match track.read(&mut buf).await {
                     Ok((pkt, _attributes)) => {
+                        // Use RTP timestamp from packet header
+                        let rtp_timestamp = pkt.header.timestamp as u64;
+
+                        // Detect keyframe from payload NAL type
+                        let is_keyframe =
+                            crate::rtp_packetizer::detect_keyframe(&pkt.payload, &codec_type);
+
                         let unit = MediaUnit {
-                            pts,
+                            pts: rtp_timestamp,
+                            dts: None,
                             track_id,
                             codec: codec_type.clone(),
-                            keyframe: pts % (90000 * 2) == 0, // 2초마다 키프레임으로 가정
+                            keyframe: is_keyframe,
                             payload: bytes::Bytes::from(pkt.payload.to_vec()),
                         };
                         if tx.send(Arc::new(unit)).is_err() {
                             tracing::debug!("no subscribers, stopping track read");
                             break;
                         }
-                        pts += 3000; // 30fps 기준
                     }
                     Err(e) => {
                         tracing::debug!(error = %e, "track read ended");
@@ -282,18 +288,13 @@ pub async fn create_reader(
     // 로컬 트랙 생성 및 추가
     let mut local_tracks: Vec<Arc<TrackLocalStaticRTP>> = Vec::new();
     for track_info in tracks {
-        let mime = codec::codec_to_mime(&track_info.codec);
         let id = format!("track-{}", track_info.track_id);
         let stream_id = format!("stream-{}", path);
 
+        let capability = codec::track_to_capability(track_info);
+
         let local_track = Arc::new(TrackLocalStaticRTP::new(
-            webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability {
-                mime_type: mime.to_string(),
-                clock_rate: track_info.clock_rate,
-                channels: track_info.channels.map(|c| c as u16).unwrap_or(0),
-                sdp_fmtp_line: String::new(),
-                rtcp_feedback: vec![],
-            },
+            capability,
             id,
             stream_id,
         ));
@@ -303,10 +304,27 @@ pub async fn create_reader(
             .await
             .context("failed to add local track")?;
 
-        // RTCP 패킷 읽기 (PLI, NACK 등 처리를 위해 필요)
+        // Read and process RTCP feedback (PLI, NACK, FIR)
+        let track_path = path.clone();
         tokio::spawn(async move {
             let mut buf = vec![0u8; 1500];
-            while rtp_sender.read(&mut buf).await.is_ok() {}
+            while let Ok((pkts, _)) = rtp_sender.read(&mut buf).await {
+                for pkt in &pkts {
+                    // Use Debug formatting to identify RTCP packet types
+                    let debug_str = format!("{:?}", pkt);
+                    if debug_str.contains("PictureLossIndication") {
+                        tracing::debug!(path = %track_path, "RTCP PLI received");
+                    } else if debug_str.contains("FullIntraRequest") {
+                        tracing::debug!(path = %track_path, "RTCP FIR received");
+                    } else if debug_str.contains("TransportLayerNack") {
+                        tracing::debug!(path = %track_path, "RTCP NACK received");
+                    } else if debug_str.contains("ReceiverReport") {
+                        tracing::trace!(path = %track_path, "RTCP RR received");
+                    } else {
+                        tracing::trace!(path = %track_path, pkt = ?pkt, "RTCP packet received");
+                    }
+                }
+            }
         });
 
         local_tracks.push(local_track);
@@ -332,19 +350,29 @@ pub async fn create_reader(
 
     // MediaUnit → 로컬 트랙으로 포워딩하는 태스크
     let pc_clone = pc.clone();
+    let tracks_for_forward = tracks.to_vec();
     tokio::spawn(async move {
         loop {
             match receiver.recv().await {
                 Ok(unit) => {
                     let track_idx = unit.track_id as usize;
                     if track_idx < local_tracks.len() {
-                        // MediaUnit의 payload를 RTP 패킷으로 전송
-                        if let Err(e) = local_tracks[track_idx]
-                            .write(&unit.payload)
-                            .await
-                        {
-                            tracing::debug!(error = %e, "failed to write to local track");
-                            break;
+                        // Packetize MediaUnit payload for RTP transmission
+                        let codec = if track_idx < tracks_for_forward.len() {
+                            &tracks_for_forward[track_idx].codec
+                        } else {
+                            &crate::contracts::CodecType::H264
+                        };
+                        let rtp_payloads = crate::rtp_packetizer::packetize(&unit.payload, codec);
+
+                        for rtp_payload in rtp_payloads {
+                            if let Err(e) = local_tracks[track_idx]
+                                .write(&rtp_payload)
+                                .await
+                            {
+                                tracing::debug!(error = %e, "failed to write to local track");
+                                break;
+                            }
                         }
                     }
                 }
@@ -422,6 +450,7 @@ mod tests {
                 height: Some(1080),
                 sample_rate: None,
                 channels: None,
+                extra_data: None,
             },
             TrackInfo {
                 track_id: 1,
@@ -431,6 +460,7 @@ mod tests {
                 height: None,
                 sample_rate: Some(48000),
                 channels: Some(2),
+                extra_data: None,
             },
         ];
 

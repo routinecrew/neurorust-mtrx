@@ -18,6 +18,8 @@ pub enum Method {
     Play,
     Record,
     Teardown,
+    GetParameter,
+    Pause,
 }
 
 impl Method {
@@ -31,6 +33,8 @@ impl Method {
             "PLAY" => Ok(Self::Play),
             "RECORD" => Ok(Self::Record),
             "TEARDOWN" => Ok(Self::Teardown),
+            "GET_PARAMETER" => Ok(Self::GetParameter),
+            "PAUSE" => Ok(Self::Pause),
             _ => bail!("unknown RTSP method: {}", s),
         }
     }
@@ -46,6 +50,8 @@ impl fmt::Display for Method {
             Self::Play => "PLAY",
             Self::Record => "RECORD",
             Self::Teardown => "TEARDOWN",
+            Self::GetParameter => "GET_PARAMETER",
+            Self::Pause => "PAUSE",
         };
         f.write_str(s)
     }
@@ -193,6 +199,11 @@ impl Response {
         Self::new(454, "Session Not Found")
     }
 
+    /// 401 Unauthorized 응답
+    pub fn unauthorized() -> Self {
+        Self::new(401, "Unauthorized")
+    }
+
     /// 461 Unsupported Transport 응답
     pub fn unsupported_transport() -> Self {
         Self::new(461, "Unsupported Transport")
@@ -311,6 +322,19 @@ impl TransportHeader {
             "RTP/AVP/TCP;unicast;interleaved={}-{}",
             channel_base,
             channel_base + 1
+        )
+    }
+
+    /// Transport 응답 헤더 직렬화 (UDP unicast)
+    pub fn serialize_udp(
+        client_rtp_port: u16,
+        client_rtcp_port: u16,
+        server_rtp_port: u16,
+        server_rtcp_port: u16,
+    ) -> String {
+        format!(
+            "RTP/AVP;unicast;client_port={}-{};server_port={}-{}",
+            client_rtp_port, client_rtcp_port, server_rtp_port, server_rtcp_port
         )
     }
 }

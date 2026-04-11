@@ -3,8 +3,10 @@
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 
-use crate::contracts::{AgentEvent, MtrxConfig, PathRegistry};
+use crate::contracts::{AgentEvent, ApiAuthConfig, MtrxConfig, PathRegistry};
+use crate::middleware::RateLimiter;
 use crate::store::InMemoryEventStore;
+use mtrx_core::metrics::Metrics;
 
 /// Axum 핸들러에서 `State(state)`로 주입받는 전역 상태
 #[derive(Clone)]
@@ -17,4 +19,18 @@ pub struct AppState {
     pub event_store: Arc<InMemoryEventStore>,
     /// 현재 설정 (핫 리로드 대상)
     pub config: Arc<RwLock<MtrxConfig>>,
+    /// 시스템 메트릭 (Prometheus 호환)
+    pub metrics: Arc<Metrics>,
+    /// 녹화 관리자 (옵션 — 녹화 비활성 시 None)
+    pub recording_manager: Option<Arc<mtrx_record::RecordingManager>>,
+    /// 라이브 파이프라인 관리자 (옵션 — 라이브 비활성 시 None)
+    pub live_manager: Option<Arc<mtrx_live::LiveManager>>,
+    /// Global Live 오케스트레이터 (옵션 — global_live 비활성 시 None)
+    pub global_live_orchestrator: Option<Arc<mtrx_live::GlobalLiveOrchestrator>>,
+    /// 채팅방 관리자 (옵션)
+    pub chat_rooms: Option<Arc<crate::handler::chat::ChatRoomManager>>,
+    /// API 전용 인증 설정
+    pub api_auth: Option<Arc<ApiAuthConfig>>,
+    /// Rate limiter (None이면 제한 없음)
+    pub rate_limiter: Option<Arc<RateLimiter>>,
 }

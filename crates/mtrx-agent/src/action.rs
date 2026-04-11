@@ -4,10 +4,12 @@
 // 지원 액션: Webhook, Slack, RecordStart/Stop, ExternalCommand, Log
 // 모든 이벤트를 event_bus(broadcast)로 발행 → API/Dashboard에서 소비
 
+use std::sync::Arc;
 use std::time::SystemTime;
 use tokio::sync::broadcast;
 
 use crate::contracts::{ActionType, AgentEvent, Detection, PathId};
+use mtrx_core::metrics::Metrics;
 
 /// 액션 실행기
 ///
@@ -15,6 +17,7 @@ use crate::contracts::{ActionType, AgentEvent, Detection, PathId};
 pub struct ActionDispatcher {
     event_tx: broadcast::Sender<AgentEvent>,
     http_client: reqwest::Client,
+    metrics: Option<Arc<Metrics>>,
 }
 
 impl ActionDispatcher {
@@ -25,6 +28,19 @@ impl ActionDispatcher {
         Self {
             event_tx,
             http_client: reqwest::Client::new(),
+            metrics: None,
+        }
+    }
+
+    /// 메트릭이 연동된 ActionDispatcher 생성
+    pub fn with_metrics(
+        event_tx: broadcast::Sender<AgentEvent>,
+        metrics: Arc<Metrics>,
+    ) -> Self {
+        Self {
+            event_tx,
+            http_client: reqwest::Client::new(),
+            metrics: Some(metrics),
         }
     }
 
@@ -66,6 +82,11 @@ impl ActionDispatcher {
 
         // 이벤트 발행 (subscriber가 없어도 에러 무시)
         let _ = self.event_tx.send(event);
+
+        // 메트릭 업데이트
+        if let Some(m) = &self.metrics {
+            Metrics::inc(&m.events_dispatched);
+        }
     }
 
     /// 이벤트 버스의 sender를 반환 (외부에서 subscribe용)
@@ -112,6 +133,9 @@ impl ActionDispatcher {
 
         match result {
             Ok(response) => {
+                if let Some(m) = &self.metrics {
+                    Metrics::inc(&m.webhooks_sent);
+                }
                 tracing::info!(
                     url = url,
                     status = %response.status(),
@@ -119,6 +143,9 @@ impl ActionDispatcher {
                 );
             }
             Err(e) => {
+                if let Some(m) = &self.metrics {
+                    Metrics::inc(&m.webhooks_failed);
+                }
                 tracing::error!(
                     url = url,
                     error = %e,
@@ -128,20 +155,135 @@ impl ActionDispatcher {
         }
     }
 
-    async fn handle_slack(&self, _channel: &str, message: &str, event: &AgentEvent) {
-        // Slack Incoming Webhook은 URL 기반.
-        // 실제 구현에서는 channel을 webhook URL로 매핑.
-        tracing::info!(
-            path = %event.path.0,
-            message = message,
-            "slack notification (stub)"
-        );
+    /// Slack Incoming Webhook을 호출한다.
+    ///
+    /// `channel` 필드를 Slack Incoming Webhook URL로 사용한다.
+    /// `message`는 템플릿으로, `{path}`, `{event_type}`, `{count}` 플레이스홀더를 지원한다.
+    async fn handle_slack(&self, channel: &str, message: &str, event: &AgentEvent) {
+        // 메시지 템플릿 치환
+        let text = message
+            .replace("{path}", &event.path.0)
+            .replace("{event_type}", &event.event_type)
+            .replace("{count}", &event.detections.len().to_string());
+
+        // Slack Block Kit 형식 페이로드
+        let payload = serde_json::json!({
+            "text": &text,
+            "blocks": [
+                {
+                    "type": "header",
+                    "text": {
+                        "type": "plain_text",
+                        "text": format!("🔔 {}", event.event_type),
+                    }
+                },
+                {
+                    "type": "section",
+                    "fields": [
+                        {
+                            "type": "mrkdwn",
+                            "text": format!("*Path:*\n{}", event.path.0),
+                        },
+                        {
+                            "type": "mrkdwn",
+                            "text": format!("*Detections:*\n{}", event.detections.len()),
+                        },
+                    ]
+                },
+                {
+                    "type": "section",
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": format_detection_summary(&event.detections),
+                    }
+                },
+                {
+                    "type": "context",
+                    "elements": [
+                        {
+                            "type": "mrkdwn",
+                            "text": format!("Agentic MTRX | ts: {}", event.timestamp_ms),
+                        }
+                    ]
+                }
+            ]
+        });
+
+        let result = self.http_client
+            .post(channel)
+            .json(&payload)
+            .send()
+            .await;
+
+        match result {
+            Ok(response) if response.status().is_success() => {
+                if let Some(m) = &self.metrics {
+                    Metrics::inc(&m.slack_sent);
+                }
+                tracing::info!(
+                    path = %event.path.0,
+                    "slack notification sent"
+                );
+            }
+            Ok(response) => {
+                if let Some(m) = &self.metrics {
+                    Metrics::inc(&m.slack_failed);
+                }
+                tracing::error!(
+                    path = %event.path.0,
+                    status = %response.status(),
+                    "slack notification rejected"
+                );
+            }
+            Err(e) => {
+                if let Some(m) = &self.metrics {
+                    Metrics::inc(&m.slack_failed);
+                }
+                tracing::error!(
+                    path = %event.path.0,
+                    error = %e,
+                    "slack notification failed"
+                );
+            }
+        }
     }
 
+    /// Shell 메타문자 목록
+    const SHELL_META_CHARS: &'static [char] = &['|', '&', ';', '$', '`', '(', ')', '{', '}', '<', '>', '!'];
+
     async fn handle_external_command(&self, cmd: &str, path: &PathId) {
-        match tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(cmd)
+        if let Some(m) = &self.metrics {
+            Metrics::inc(&m.external_commands_run);
+        }
+
+        let cmd = cmd.trim();
+        if cmd.is_empty() {
+            tracing::error!(path = %path.0, "external command rejected: empty command");
+            return;
+        }
+
+        // Shell 메타문자 차단
+        if cmd.contains(Self::SHELL_META_CHARS) {
+            tracing::error!(
+                path = %path.0,
+                cmd = cmd,
+                "external command rejected: shell metacharacters detected"
+            );
+            return;
+        }
+
+        // sh -c 대신 직접 실행
+        let parts: Vec<&str> = cmd.split_whitespace().collect();
+        let (program, args) = match parts.split_first() {
+            Some((p, a)) => (*p, a),
+            None => {
+                tracing::error!(path = %path.0, "external command rejected: could not parse");
+                return;
+            }
+        };
+
+        match tokio::process::Command::new(program)
+            .args(args)
             .output()
             .await
         {
@@ -172,6 +314,33 @@ impl ActionDispatcher {
             }
         }
     }
+}
+
+/// Detection 목록을 Slack markdown으로 포맷
+fn format_detection_summary(detections: &[Detection]) -> String {
+    if detections.is_empty() {
+        return "No objects detected".to_string();
+    }
+
+    let mut summary = String::from("*Detected objects:*\n");
+    for (i, det) in detections.iter().take(5).enumerate() {
+        summary.push_str(&format!(
+            "{}. `{}` (conf: {:.1}%)",
+            i + 1,
+            det.label,
+            det.confidence * 100.0,
+        ));
+        if let Some(zone) = &det.zone {
+            summary.push_str(&format!(" in zone `{zone}`"));
+        }
+        summary.push('\n');
+    }
+
+    if detections.len() > 5 {
+        summary.push_str(&format!("_...and {} more_\n", detections.len() - 5));
+    }
+
+    summary
 }
 
 /// Detection 목록에서 이벤트 타입 문자열 생성

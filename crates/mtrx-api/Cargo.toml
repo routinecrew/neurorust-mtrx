@@ -5,6 +5,9 @@ edition = "2021"
 
 [dependencies]
 mtrx-core = { path = "../mtrx-core" }
+mtrx-live = { path = "../mtrx-live" }
+mtrx-record = { path = "../mtrx-record" }
+mtrx-platform = { path = "../mtrx-platform" }
 tokio = { workspace = true }
 bytes = { workspace = true }
 serde = { workspace = true }
@@ -19,8 +22,13 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 async-stream = "0.3"
 futures-core = "0.3"
+futures-util = "0.3"
+dashmap = { workspace = true }
+base64 = { workspace = true }
+jsonwebtoken = "9"
 
 [dev-dependencies]
 tokio = { workspace = true }
 tower = { version = "0.4", features = ["util"] }
 http-body-util = "0.1"
+bcrypt = { workspace = true }

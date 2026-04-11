@@ -22,12 +22,18 @@ pub struct MockPathRegistry {
     paths: RwLock<HashMap<String, MockPath>>,
 }
 
-impl MockPathRegistry {
-    /// 새 MockPathRegistry 생성
-    pub fn new() -> Self {
+impl Default for MockPathRegistry {
+    fn default() -> Self {
         Self {
             paths: RwLock::new(HashMap::new()),
         }
+    }
+}
+
+impl MockPathRegistry {
+    /// 새 MockPathRegistry 생성
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// 테스트용 가짜 비디오 스트림을 자동 생성하는 경로 추가
@@ -41,6 +47,7 @@ impl MockPathRegistry {
             height: Some(1080),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }];
 
         let tx = sender.clone();
@@ -49,9 +56,10 @@ impl MockPathRegistry {
             loop {
                 let unit = MediaUnit {
                     pts,
+                    dts: None,
                     track_id: 0,
                     codec: CodecType::H264,
-                    keyframe: pts % (3000 * 30) == 0,
+                    keyframe: pts.is_multiple_of(3000 * 30),
                     payload: Bytes::from(vec![0u8; 1024]),
                 };
                 if tx.send(Arc::new(unit)).is_err() {

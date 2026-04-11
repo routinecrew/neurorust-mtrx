@@ -54,4 +54,4 @@ RTSP · RTMP · HLS · WebRTC 스트림을 수신·릴레이하는 미디어 서
 
 ## License
 
-TBD
+MIT License -- see [LICENSE](LICENSE) for details.

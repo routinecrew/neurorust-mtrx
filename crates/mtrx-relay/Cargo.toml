@@ -1,0 +1,20 @@
+[package]
+name = "mtrx-relay"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mtrx-core = { path = "../mtrx-core" }
+tokio = { workspace = true }
+bytes = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+dashmap = { workspace = true }
+uuid = { workspace = true }
+native-tls = "0.2"
+tokio-native-tls = "0.3"
+pin-project-lite = "0.2"
+
+[dev-dependencies]
+tokio = { workspace = true }

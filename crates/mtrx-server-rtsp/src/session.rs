@@ -4,12 +4,15 @@
 //! Reader 세션: DESCRIBE → SETUP → PLAY
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Instant;
 
+use tokio::net::UdpSocket;
 use tokio::sync::RwLock;
 
-use crate::contracts::{PathRegistry, StreamReceiver, StreamSender, TrackInfo};
-use crate::rtp::{H264Depacketizer, H264Packetizer};
+use crate::contracts::{CodecType, MediaUnit, PathRegistry, StreamReceiver, StreamSender, TrackInfo};
+use crate::rtp::{H264Depacketizer, H264Packetizer, H265Depacketizer, H265Packetizer, RtpPacket};
 
 /// 세션 역할
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,15 +34,87 @@ pub enum SessionState {
     Playing,
 }
 
-/// 트랙별 interleaved 채널 매핑
+/// Transport mode for a track
+#[derive(Clone, Debug)]
+pub enum TrackTransportMode {
+    /// RTP/RTCP over TCP interleaved
+    TcpInterleaved {
+        rtp_channel: u8,
+        rtcp_channel: u8,
+    },
+    /// RTP/RTCP over UDP unicast
+    UdpUnicast {
+        client_addr: IpAddr,
+        client_rtp_port: u16,
+        client_rtcp_port: u16,
+        server_rtp_socket: Arc<UdpSocket>,
+        server_rtcp_socket: Arc<UdpSocket>,
+        server_rtp_port: u16,
+        server_rtcp_port: u16,
+    },
+}
+
+/// Per-track transport mapping
 #[derive(Clone, Debug)]
 pub struct TrackChannel {
-    /// 트랙 ID
+    /// Track ID
     pub track_id: u8,
-    /// RTP 채널 번호
+    /// RTP channel number (for TCP interleaved, used as lookup key)
     pub rtp_channel: u8,
-    /// RTCP 채널 번호
+    /// RTCP channel number (for TCP interleaved)
     pub rtcp_channel: u8,
+    /// Transport mode for this track
+    pub transport: TrackTransportMode,
+}
+
+/// Codec-generic RTP depacketizer
+pub enum VideoDepacketizer {
+    H264(H264Depacketizer),
+    H265(H265Depacketizer),
+}
+
+impl VideoDepacketizer {
+    /// Create a depacketizer for the given codec
+    pub fn for_codec(codec: &CodecType) -> Option<Self> {
+        match codec {
+            CodecType::H264 => Some(Self::H264(H264Depacketizer::new())),
+            CodecType::H265 => Some(Self::H265(H265Depacketizer::new())),
+            _ => None,
+        }
+    }
+
+    /// Depacketize an RTP payload into NAL units
+    pub fn depacketize(&mut self, payload: &[u8]) -> anyhow::Result<Vec<bytes::Bytes>> {
+        match self {
+            Self::H264(d) => d.depacketize(payload),
+            Self::H265(d) => d.depacketize(payload),
+        }
+    }
+}
+
+/// Codec-generic RTP packetizer
+pub enum VideoPacketizer {
+    H264(H264Packetizer),
+    H265(H265Packetizer),
+}
+
+impl VideoPacketizer {
+    /// Create a packetizer for the given codec
+    pub fn for_codec(codec: &CodecType, ssrc: u32, payload_type: u8) -> Option<Self> {
+        match codec {
+            CodecType::H264 => Some(Self::H264(H264Packetizer::new(ssrc, payload_type))),
+            CodecType::H265 => Some(Self::H265(H265Packetizer::new(ssrc, payload_type))),
+            _ => None,
+        }
+    }
+
+    /// Packetize a MediaUnit into RTP packets
+    pub fn packetize(&mut self, unit: &MediaUnit) -> Vec<RtpPacket> {
+        match self {
+            Self::H264(p) => p.packetize(unit),
+            Self::H265(p) => p.packetize(unit),
+        }
+    }
 }
 
 /// RTSP 세션
@@ -60,12 +135,14 @@ pub struct Session {
     pub sender: Option<StreamSender>,
     /// Reader용: 데이터 수신 채널
     pub receiver: Option<StreamReceiver>,
-    /// Publisher용: H264 디패킷화기 (트랙별)
-    pub depacketizers: HashMap<u8, H264Depacketizer>,
-    /// Reader용: H264 패킷화기 (트랙별)
-    pub packetizers: HashMap<u8, H264Packetizer>,
+    /// Publisher: per-track RTP depacketizers (video codecs)
+    pub depacketizers: HashMap<u8, VideoDepacketizer>,
+    /// Reader: per-track RTP packetizers (video codecs)
+    pub packetizers: HashMap<u8, VideoPacketizer>,
     /// 다음 할당할 interleaved 채널 번호
     next_channel: u8,
+    /// Last activity timestamp for timeout tracking
+    pub last_activity: Instant,
 }
 
 impl Session {
@@ -83,6 +160,7 @@ impl Session {
             depacketizers: HashMap::new(),
             packetizers: HashMap::new(),
             next_channel: 0,
+            last_activity: Instant::now(),
         }
     }
 
@@ -96,9 +174,19 @@ impl Session {
         format!("{:016X}", ts)
     }
 
-    /// SETUP: 트랙에 interleaved 채널 할당
+    /// Update last activity timestamp (called on any client interaction)
+    pub fn touch(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    /// Check if session has timed out
+    pub fn is_timed_out(&self, timeout_secs: u64) -> bool {
+        self.last_activity.elapsed().as_secs() > timeout_secs
+    }
+
+    /// SETUP: allocate TCP interleaved channels for a track
     ///
-    /// 반환: (rtp_channel, rtcp_channel)
+    /// Returns (rtp_channel, rtcp_channel)
     pub fn setup_track(&mut self, track_id: u8) -> (u8, u8) {
         let rtp_channel = self.next_channel;
         let rtcp_channel = self.next_channel + 1;
@@ -108,10 +196,58 @@ impl Session {
             track_id,
             rtp_channel,
             rtcp_channel,
+            transport: TrackTransportMode::TcpInterleaved {
+                rtp_channel,
+                rtcp_channel,
+            },
         });
 
         self.state = SessionState::Ready;
         (rtp_channel, rtcp_channel)
+    }
+
+    /// SETUP: allocate UDP unicast transport for a track
+    ///
+    /// Returns (server_rtp_port, server_rtcp_port)
+    #[allow(clippy::too_many_arguments)]
+    pub fn setup_track_udp(
+        &mut self,
+        track_id: u8,
+        client_addr: IpAddr,
+        client_rtp_port: u16,
+        client_rtcp_port: u16,
+        server_rtp_socket: Arc<UdpSocket>,
+        server_rtcp_socket: Arc<UdpSocket>,
+        server_rtp_port: u16,
+        server_rtcp_port: u16,
+    ) -> (u16, u16) {
+        // Use sequential channel numbers as track identifiers (not used for actual transport)
+        let rtp_channel = self.next_channel;
+        let rtcp_channel = self.next_channel + 1;
+        self.next_channel += 2;
+
+        self.channels.push(TrackChannel {
+            track_id,
+            rtp_channel,
+            rtcp_channel,
+            transport: TrackTransportMode::UdpUnicast {
+                client_addr,
+                client_rtp_port,
+                client_rtcp_port,
+                server_rtp_socket,
+                server_rtcp_socket,
+                server_rtp_port,
+                server_rtcp_port,
+            },
+        });
+
+        self.state = SessionState::Ready;
+        (server_rtp_port, server_rtcp_port)
+    }
+
+    /// Check if this session uses UDP transport for any track
+    pub fn has_udp_transport(&self) -> bool {
+        self.channels.iter().any(|c| matches!(c.transport, TrackTransportMode::UdpUnicast { .. }))
     }
 
     /// 채널 번호로 트랙 ID 조회
@@ -133,11 +269,10 @@ impl Session {
         self.sender = Some(sender);
         self.state = SessionState::Playing;
 
-        // 비디오 트랙에 대해 디패킷화기 초기화
+        // Initialize depacketizer per video track
         for track in &self.tracks {
-            if track.codec == crate::contracts::CodecType::H264 {
-                self.depacketizers
-                    .insert(track.track_id, H264Depacketizer::new());
+            if let Some(depkt) = VideoDepacketizer::for_codec(&track.codec) {
+                self.depacketizers.insert(track.track_id, depkt);
             }
         }
 
@@ -152,11 +287,18 @@ impl Session {
         self.tracks = tracks;
         self.state = SessionState::Playing;
 
-        // 비디오 트랙에 대해 패킷화기 초기화
+        // Initialize packetizer per video track
         for track in &self.tracks {
-            if track.codec == crate::contracts::CodecType::H264 {
-                self.packetizers
-                    .insert(track.track_id, H264Packetizer::new(1, 96));
+            let pt = match track.codec {
+                CodecType::H264 => 96,
+                CodecType::H265 => 97,
+                CodecType::VP8 => 98,
+                CodecType::VP9 => 99,
+                CodecType::AV1 => 100,
+                _ => continue, // audio tracks don't need video packetizer
+            };
+            if let Some(pkt) = VideoPacketizer::for_codec(&track.codec, 1, pt) {
+                self.packetizers.insert(track.track_id, pkt);
             }
         }
 
@@ -177,12 +319,18 @@ pub struct SessionManager {
     sessions: RwLock<HashMap<String, Session>>,
 }
 
-impl SessionManager {
-    /// 새 세션 매니저 생성
-    pub fn new() -> Self {
+impl Default for SessionManager {
+    fn default() -> Self {
         Self {
             sessions: RwLock::new(HashMap::new()),
         }
+    }
+}
+
+impl SessionManager {
+    /// 새 세션 매니저 생성
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// 세션 생성 및 등록
@@ -220,6 +368,25 @@ impl SessionManager {
         self.sessions.read().await.len()
     }
 
+    /// Remove all sessions that have timed out
+    pub async fn cleanup_expired(&self, timeout_secs: u64) -> Vec<Session> {
+        let mut sessions = self.sessions.write().await;
+        let expired_ids: Vec<String> = sessions
+            .iter()
+            .filter(|(_, s)| s.is_timed_out(timeout_secs))
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        let mut expired = Vec::new();
+        for id in expired_ids {
+            if let Some(session) = sessions.remove(&id) {
+                tracing::info!(session_id = %session.id, "session timed out");
+                expired.push(session);
+            }
+        }
+        expired
+    }
+
     /// 세션 맵에 대한 쓰기 잠금 획득 (server.rs에서 async 작업 시 필요)
     pub async fn sessions_write(
         &self,
@@ -243,6 +410,7 @@ mod tests {
                 height: Some(1080),
                 sample_rate: None,
                 channels: None,
+                extra_data: None,
             },
             TrackInfo {
                 track_id: 1,
@@ -252,6 +420,7 @@ mod tests {
                 height: None,
                 sample_rate: Some(44100),
                 channels: Some(2),
+                extra_data: None,
             },
         ]
     }

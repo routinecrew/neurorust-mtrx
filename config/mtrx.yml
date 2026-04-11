@@ -5,16 +5,188 @@ log:
 api:
   address: "0.0.0.0:9090"
   enabled: true
+  # cors:
+  #   allowed_origins: ["https://dashboard.example.com"]
+  #   max_age_secs: 3600
+  # rate_limit:
+  #   requests_per_second: 10
+  #   burst: 30
+
+# api_auth:
+#   type: internal
+#   users:
+#     - username: admin
+#       password: "$2b$12$LJ3m4ks..."   # bcrypt hash
+#       role: admin
+#     - username: dashboard
+#       password: "$2b$12$Xk9f2..."
+#       role: read
+
+# auth:
+#   type: internal
+#   users:
+#     - username: admin
+#       password: admin123
+#       permissions:
+#         publish: true
+#         subscribe: true
+#     - username: camera
+#       password: cam-secret
+#       allowed_paths:
+#         - "cam-*"
+#       permissions:
+#         publish: true
+#         subscribe: false
+#     - username: viewer
+#       password: view-pass
+#       allowed_paths:
+#         - "cam-*"
+#         - "live-*"
+#       permissions:
+#         publish: false
+#         subscribe: true
+#
+# auth:
+#   type: jwt
+#   secret: "your-jwt-secret-key-here"
+#   algorithm: HS256
+#
+# auth:
+#   type: http
+#   url: "http://auth-server:8080/verify"
+#   timeout_ms: 3000
 
 rtsp:
-  address: ":8554"
+  address: "0.0.0.0:8554"
   encryption: false
 
+rtmp:
+  address: "0.0.0.0:1935"
+
+hls:
+  address: "0.0.0.0:8888"
+  segment_duration: "6s"
+
 webrtc:
-  address: ":8889"
+  address: "0.0.0.0:8889"
   ice_servers:
     - "stun:stun.l.google.com:19302"
 
+srt:
+  address: "0.0.0.0:9000"
+
 paths:
+  all:
+    source: publisher
+
   test-cam:
     source: publisher
+
+  # ============================================================
+  # Global Live Translation + Multi-Platform Streaming
+  # ============================================================
+  # Korean speech -> real-time translation -> YouTube/TikTok/Twitch
+  #
+  # Prerequisites:
+  #   1. OpenAI API Key (for Whisper STT + TTS)
+  #   2. DeepL API Key (for translation, free plan OK)
+  #   3. Stream keys from YouTube/TikTok/etc.
+  #
+  # Usage:
+  #   1. Start server: cargo run -- config/mtrx.yml
+  #   2. Push video via OBS: rtmp://localhost:1935/product-demo
+  #   3. Server auto-translates and relays to all targets
+  #
+  # API endpoints:
+  #   POST http://localhost:9090/v1/global-live/product-demo/start
+  #   POST http://localhost:9090/v1/global-live/product-demo/stop
+  #   GET  http://localhost:9090/v1/global-live/product-demo/status
+  #   GET  http://localhost:9090/v1/global-live/sessions
+  #   GET  http://localhost:9090/v1/global-live/product-demo/subtitles/en
+  #   GET  http://localhost:9090/v1/global-live/product-demo/subtitles/en/stream (SSE)
+
+  # product-demo:
+  #   source: publisher
+  #   global_live:
+  #     enabled: true
+  #     source_language: ko
+  #     stt_api_key: "sk-YOUR-OPENAI-KEY"
+  #     translate_api_key: "YOUR-DEEPL-KEY"
+  #     translate_backend: deepl            # "deepl" or "openai"
+  #     tts_backend: edge_tts              # "edge_tts" (free) or "openai" (paid)
+  #     tts_api_url: "http://localhost:8001"  # casti video-generator URL (for edge_tts)
+  #     # tts_api_key: "sk-YOUR-OPENAI-KEY" # only needed for openai backend
+  #     segment_duration_secs: 5
+  #     targets:
+  #       - language: en
+  #         tts_voice: en-US-JennyNeural   # edge-tts voice (or openai: nova, alloy, etc.)
+  #         relays:
+  #           - name: YouTube EN
+  #             url: "rtmps://a.rtmp.youtube.com/live2/YOUR-YOUTUBE-EN-STREAM-KEY"
+  #           - name: TikTok EN
+  #             url: "rtmps://push.tiktokcdn.com/live/YOUR-TIKTOK-EN-STREAM-KEY"
+  #       - language: ja
+  #         tts_voice: ja-JP-NanamiNeural
+  #         relays:
+  #           - name: YouTube JP
+  #             url: "rtmps://a.rtmp.youtube.com/live2/YOUR-YOUTUBE-JP-STREAM-KEY"
+  #       - language: zh
+  #         tts_voice: zh-CN-XiaoxiaoNeural
+  #         relays:
+  #           - name: YouTube CN
+  #             url: "rtmps://a.rtmp.youtube.com/live2/YOUR-YOUTUBE-CN-STREAM-KEY"
+
+  # Relay example (legacy, without translation):
+  # live/test:
+  #   source: publisher
+  #   relay:
+  #     enabled: true
+  #     targets:
+  #       - name: youtube
+  #         url: "rtmp://a.rtmp.youtube.com/live2/YOUR-STREAM-KEY"
+  #       - name: tiktok
+  #         url: "rtmp://push.tiktok.com/live/YOUR-STREAM-KEY"
+  #   live:
+  #     enabled: true
+  #     api_url: "https://api.openai.com/v1/audio/transcriptions"
+  #     api_key: "sk-YOUR-OPENAI-KEY"
+  #     model: "whisper-1"
+  #     language: "ko"
+  #     segment_duration_secs: 5
+  #     translate:
+  #       backend: "deepl"
+  #       api_key: "YOUR-DEEPL-KEY"
+  #       target_languages: ["en", "ja"]
+  #       model: "gpt-4o-mini"
+  #     tts:
+  #       api_key: "sk-YOUR-OPENAI-KEY"
+  #       model: "tts-1"
+  #       voice: "alloy"
+  #       speed: 1.0
+  #       response_format: "aac"
+
+  # factory-cam-01:
+  #   source: "rtsp://192.168.1.100:554/stream"
+  #   record:
+  #     enabled: true
+  #     path: "./recordings/%path/%Y-%m-%d_%H-%M-%S"
+  #     format: fmp4
+  #   agent:
+  #     enabled: true
+  #     sample_rate: 1
+  #     model: "yolov8n.onnx"
+  #     confidence_threshold: 0.6
+  #     rules:
+  #       - condition: "label == 'fire' && confidence > 0.8"
+  #         action:
+  #           type: webhook
+  #           url: "https://alert.company.com/fire"
+  #           method: POST
+  #         cooldown_sec: 30
+  #       - condition: "label == 'person' && zone == 'restricted'"
+  #         action:
+  #           type: record_start
+  #         cooldown_sec: 0
+  #       - condition: "no_detection_sec > 300"
+  #         action:
+  #           type: record_stop

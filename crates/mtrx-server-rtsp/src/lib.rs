@@ -10,5 +10,6 @@ pub mod rtsp;
 pub mod sdp;
 pub mod session;
 pub mod server;
+pub mod transport;
 
 pub use server::RtspServer;

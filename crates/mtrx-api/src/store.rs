@@ -1,7 +1,7 @@
 //! 이벤트 저장소 — 인메모리 링 버퍼 기반.
 //! 향후 SQLite/PostgreSQL로 교체할 수 있도록 trait 추상화.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -52,7 +52,7 @@ pub struct InMemoryEventStore {
 }
 
 struct RingBuffer {
-    buffer: Vec<StoredEvent>,
+    buffer: VecDeque<StoredEvent>,
     capacity: usize,
     next_id: u64,
     /// 경로별 카운트
@@ -66,7 +66,7 @@ impl InMemoryEventStore {
     pub fn new(capacity: usize) -> Arc<Self> {
         Arc::new(Self {
             inner: RwLock::new(RingBuffer {
-                buffer: Vec::with_capacity(capacity),
+                buffer: VecDeque::with_capacity(capacity),
                 capacity,
                 next_id: 1,
                 path_counts: HashMap::new(),
@@ -92,10 +92,10 @@ impl EventStore for InMemoryEventStore {
         let stored = StoredEvent { id, event };
 
         if inner.buffer.len() >= inner.capacity {
-            // 링 버퍼: 가장 오래된 것 제거
-            inner.buffer.remove(0);
+            // 링 버퍼: 가장 오래된 것 제거 (O(1))
+            inner.buffer.pop_front();
         }
-        inner.buffer.push(stored);
+        inner.buffer.push_back(stored);
     }
 
     async fn list(&self, cursor: Option<u64>, limit: usize) -> (Vec<StoredEvent>, Option<u64>) {

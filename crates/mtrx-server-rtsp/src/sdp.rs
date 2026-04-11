@@ -196,6 +196,7 @@ impl MediaBlock {
                 None
             },
             channels: self.channels,
+            extra_data: None,
         })
     }
 }
@@ -230,6 +231,7 @@ mod tests {
             height: Some(1080),
             sample_rate: None,
             channels: None,
+            extra_data: None,
         }
     }
 
@@ -242,6 +244,7 @@ mod tests {
             height: None,
             sample_rate: Some(44100),
             channels: Some(2),
+            extra_data: None,
         }
     }
 

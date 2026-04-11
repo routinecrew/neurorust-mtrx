@@ -1,0 +1,24 @@
+[package]
+name = "mtrx-live"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mtrx-core = { path = "../mtrx-core" }
+mtrx-relay = { path = "../mtrx-relay" }
+mtrx-platform = { path = "../mtrx-platform" }
+tokio = { workspace = true }
+bytes = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true, features = ["multipart", "stream"] }
+dashmap = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }

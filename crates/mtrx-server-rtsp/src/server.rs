@@ -14,21 +14,26 @@ use crate::contracts::{CodecType, PathRegistry, ProtocolServer, RtspConfig};
 use crate::rtp::{self, RtpPacket};
 use crate::rtsp::{InterleavedFrame, Method, Request, Response, TransportHeader};
 use crate::sdp;
-use crate::session::{SessionManager, SessionRole};
+use crate::session::{SessionManager, SessionRole, TrackTransportMode};
+use crate::transport::TransportManager;
 
 /// RTSP 서버 구현체
 pub struct RtspServer {
     config: RtspConfig,
     session_manager: Arc<SessionManager>,
+    transport_manager: Arc<TransportManager>,
     shutdown: Arc<Notify>,
 }
 
 impl RtspServer {
     /// 새 RTSP 서버 생성
     pub fn new(config: RtspConfig) -> Self {
+        let port_range = config.port_range.unwrap_or((8000, 8100));
+
         Self {
             config,
             session_manager: Arc::new(SessionManager::new()),
+            transport_manager: Arc::new(TransportManager::new(port_range)),
             shutdown: Arc::new(Notify::new()),
         }
     }
@@ -38,6 +43,9 @@ impl RtspServer {
         Self::new(RtspConfig {
             address: "0.0.0.0:8554".to_string(),
             encryption: None,
+            protocols: "both".to_string(),
+            port_range: None,
+            max_connections: None,
         })
     }
 }
@@ -51,6 +59,24 @@ impl ProtocolServer for RtspServer {
         let shutdown = self.shutdown.clone();
         let session_manager = self.session_manager.clone();
 
+        // Spawn session timeout cleanup task
+        let session_mgr_cleanup = session_manager.clone();
+        let registry_cleanup = registry.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                interval.tick().await;
+                let expired = session_mgr_cleanup.cleanup_expired(60).await;
+                for session in expired {
+                    if session.role == SessionRole::Publisher {
+                        if let Err(e) = session.unpublish(&registry_cleanup).await {
+                            tracing::warn!(error = %e, "failed to unpublish expired session");
+                        }
+                    }
+                }
+            }
+        });
+
         loop {
             tokio::select! {
                 accept_result = listener.accept() => {
@@ -59,8 +85,9 @@ impl ProtocolServer for RtspServer {
 
                     let registry = registry.clone();
                     let mgr = session_manager.clone();
+                    let tmgr = self.transport_manager.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = handle_connection(stream, registry, mgr).await {
+                        if let Err(e) = handle_connection(stream, registry, mgr, tmgr).await {
                             tracing::warn!(%addr, error = %e, "connection error");
                         }
                         tracing::debug!(%addr, "connection closed");
@@ -92,7 +119,9 @@ async fn handle_connection(
     mut stream: TcpStream,
     registry: Arc<dyn PathRegistry>,
     session_manager: Arc<SessionManager>,
+    transport_manager: Arc<TransportManager>,
 ) -> anyhow::Result<()> {
+    let client_addr = stream.peer_addr()?.ip();
     let mut buf = BytesMut::with_capacity(8192);
     let mut session_id: Option<String> = None;
 
@@ -127,6 +156,8 @@ async fn handle_connection(
                         &session_id,
                         &registry,
                         &session_manager,
+                        &transport_manager,
+                        client_addr,
                     )
                     .await?;
 
@@ -139,9 +170,20 @@ async fn handle_connection(
                     // PLAY → reader에게 미디어 스트리밍 시작
                     if req.method == Method::Play {
                         if let Some(ref sid) = session_id {
-                            stream_to_reader(&mut stream, sid, &session_manager).await?;
-                            // 스트리밍 종료 후 연결 종료
-                            break;
+                            let has_udp = session_manager
+                                .with_session(sid, |s| s.has_udp_transport())
+                                .await
+                                .unwrap_or(false);
+
+                            if has_udp {
+                                // UDP: spawn background task, keep TCP for RTSP signaling
+                                stream_to_reader_udp(sid, &session_manager).await?;
+                                // Stay in loop for GET_PARAMETER keepalive and TEARDOWN
+                            } else {
+                                // TCP interleaved: block on streaming
+                                stream_to_reader(&mut stream, sid, &session_manager).await?;
+                                break;
+                            }
                         }
                     }
                 }
@@ -183,6 +225,8 @@ async fn handle_request(
     current_session: &Option<String>,
     registry: &Arc<dyn PathRegistry>,
     session_manager: &Arc<SessionManager>,
+    transport_manager: &Arc<TransportManager>,
+    client_addr: std::net::IpAddr,
 ) -> anyhow::Result<(Response, Option<String>)> {
     let cseq = req.cseq().unwrap_or(0);
 
@@ -192,7 +236,7 @@ async fn handle_request(
                 .with_cseq(cseq)
                 .with_header(
                     "Public",
-                    "OPTIONS, DESCRIBE, ANNOUNCE, SETUP, PLAY, RECORD, TEARDOWN",
+                    "OPTIONS, DESCRIBE, ANNOUNCE, SETUP, PLAY, RECORD, TEARDOWN, GET_PARAMETER, PAUSE",
                 );
             Ok((resp, None))
         }
@@ -254,12 +298,75 @@ async fn handle_request(
             // 요청 URI에서 trackID 파싱
             let track_id = extract_track_id(&req.uri);
 
-            let (rtp_ch, _rtcp_ch) = session_manager
-                .with_session(&sid, |s| s.setup_track(track_id))
-                .await?;
+            // Parse transport header
+            let transport = req.transport();
 
-            // Transport 응답 (interleaved TCP)
-            let transport_resp = TransportHeader::serialize_interleaved(rtp_ch);
+            // Decide transport mode based on client request
+            let transport_resp = if let Some(ref t) = transport {
+                if let Some((client_rtp, client_rtcp)) = t.client_port {
+                    // Client requests UDP transport
+                    match transport_manager.allocate_udp_pair().await {
+                        Ok((rtp_sock, rtcp_sock, srv_rtp_port, srv_rtcp_port)) => {
+                            session_manager
+                                .with_session(&sid, |s| {
+                                    s.touch();
+                                    s.setup_track_udp(
+                                        track_id,
+                                        client_addr,
+                                        client_rtp,
+                                        client_rtcp,
+                                        rtp_sock,
+                                        rtcp_sock,
+                                        srv_rtp_port,
+                                        srv_rtcp_port,
+                                    );
+                                })
+                                .await?;
+                            tracing::info!(
+                                track_id,
+                                client_rtp, client_rtcp,
+                                srv_rtp_port, srv_rtcp_port,
+                                "UDP transport allocated"
+                            );
+                            TransportHeader::serialize_udp(
+                                client_rtp,
+                                client_rtcp,
+                                srv_rtp_port,
+                                srv_rtcp_port,
+                            )
+                        }
+                        Err(e) => {
+                            // UDP allocation failed, fall back to TCP
+                            tracing::warn!(error = %e, "UDP port allocation failed, falling back to TCP");
+                            let (rtp_ch, _) = session_manager
+                                .with_session(&sid, |s| {
+                                    s.touch();
+                                    s.setup_track(track_id)
+                                })
+                                .await?;
+                            TransportHeader::serialize_interleaved(rtp_ch)
+                        }
+                    }
+                } else {
+                    // TCP interleaved
+                    let (rtp_ch, _) = session_manager
+                        .with_session(&sid, |s| {
+                            s.touch();
+                            s.setup_track(track_id)
+                        })
+                        .await?;
+                    TransportHeader::serialize_interleaved(rtp_ch)
+                }
+            } else {
+                // No transport header — default TCP
+                let (rtp_ch, _) = session_manager
+                    .with_session(&sid, |s| {
+                        s.touch();
+                        s.setup_track(track_id)
+                    })
+                    .await?;
+                TransportHeader::serialize_interleaved(rtp_ch)
+            };
 
             let resp = Response::ok()
                 .with_cseq(cseq)
@@ -325,6 +432,23 @@ async fn handle_request(
             let resp = Response::ok().with_cseq(cseq);
             Ok((resp, None))
         }
+
+        Method::GetParameter => {
+            // GET_PARAMETER is used as a keepalive
+            if let Some(sid) = current_session.as_deref().or(req.session_id()) {
+                session_manager
+                    .with_session(sid, |s| s.touch())
+                    .await
+                    .ok();
+            }
+            let resp = Response::ok().with_cseq(cseq);
+            Ok((resp, None))
+        }
+
+        Method::Pause => {
+            let resp = Response::ok().with_cseq(cseq);
+            Ok((resp, None))
+        }
     }
 }
 
@@ -347,21 +471,30 @@ async fn handle_interleaved_frame(
             if let Some(ref sender) = session.sender {
                 let track_id = session.track_for_channel(frame.channel).unwrap_or(0);
 
-                // H264 디패킷화
+                // Detect codec for this track
+                let codec = session
+                    .tracks
+                    .iter()
+                    .find(|t| t.track_id == track_id)
+                    .map(|t| t.codec.clone())
+                    .unwrap_or(CodecType::H264);
+
+                // Depacketize based on codec
                 if let Some(depkt) = session.depacketizers.get_mut(&track_id) {
                     match depkt.depacketize(&rtp_packet.payload) {
-                        Ok(Some(nal_data)) => {
-                            let keyframe = rtp::is_h264_keyframe(&nal_data);
-                            let unit = rtp::rtp_to_media_unit(
-                                nal_data,
-                                rtp_packet.header.timestamp as u64,
-                                track_id,
-                                CodecType::H264,
-                                keyframe,
-                            );
-                            let _ = sender.send(Arc::new(unit));
+                        Ok(nals) => {
+                            for nal_data in nals {
+                                let keyframe = rtp::is_keyframe(&nal_data, &codec);
+                                let unit = rtp::rtp_to_media_unit(
+                                    nal_data,
+                                    rtp_packet.header.timestamp as u64,
+                                    track_id,
+                                    codec.clone(),
+                                    keyframe,
+                                );
+                                let _ = sender.send(Arc::new(unit));
+                            }
                         }
-                        Ok(None) => {} // FU-A 중간 조각
                         Err(e) => {
                             tracing::warn!(error = %e, "depacketize error");
                         }
@@ -438,6 +571,92 @@ async fn stream_to_reader(
     Ok(())
 }
 
+/// Reader에게 UDP로 미디어 스트리밍
+///
+/// Background task를 spawn하여 broadcast channel에서 받은 MediaUnit을
+/// RTP 패킷으로 변환해 client의 UDP 주소로 전송한다.
+async fn stream_to_reader_udp(
+    session_id: &str,
+    session_manager: &Arc<SessionManager>,
+) -> anyhow::Result<()> {
+    let mut receiver = session_manager
+        .with_session(session_id, |s| s.receiver.take())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no receiver in session"))?;
+
+    // Collect UDP transport info for each track
+    let channels: Vec<_> = session_manager
+        .with_session(session_id, |s| s.channels.clone())
+        .await?;
+
+    let session_mgr = session_manager.clone();
+    let sid = session_id.to_string();
+
+    tokio::spawn(async move {
+        loop {
+            match receiver.recv().await {
+                Ok(unit) => {
+                    let track_channel = channels
+                        .iter()
+                        .find(|c| c.track_id == unit.track_id);
+
+                    let channel = match track_channel {
+                        Some(c) => c,
+                        None => continue,
+                    };
+
+                    // Get UDP socket and client address
+                    let (socket, dest_addr) = match &channel.transport {
+                        TrackTransportMode::UdpUnicast {
+                            client_addr,
+                            client_rtp_port,
+                            server_rtp_socket,
+                            ..
+                        } => {
+                            let dest = std::net::SocketAddr::new(*client_addr, *client_rtp_port);
+                            (server_rtp_socket.clone(), dest)
+                        }
+                        _ => continue, // Skip non-UDP tracks
+                    };
+
+                    // Packetize
+                    let packets = session_mgr
+                        .with_session(&sid, |s| {
+                            if let Some(pkt) = s.packetizers.get_mut(&unit.track_id) {
+                                pkt.packetize(&unit)
+                            } else {
+                                vec![]
+                            }
+                        })
+                        .await;
+
+                    let packets = match packets {
+                        Ok(p) => p,
+                        Err(_) => break, // Session gone
+                    };
+
+                    for packet in packets {
+                        let rtp_data = packet.serialize();
+                        if let Err(e) = socket.send_to(&rtp_data, dest_addr).await {
+                            tracing::debug!(error = %e, "UDP send failed");
+                            return;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(skipped = n, "UDP reader lagged");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    tracing::info!("UDP stream ended");
+                    break;
+                }
+            }
+        }
+    });
+
+    Ok(())
+}
+
 /// URI에서 trackID 추출
 ///
 /// `rtsp://host/path/trackID=0` → 0
@@ -493,8 +712,10 @@ mod tests {
             .expect("parse ok")
             .expect("complete");
 
+        let transport_manager = Arc::new(TransportManager::with_defaults());
+        let client_addr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
         let (resp, new_session) =
-            handle_request(&req, &None, &registry, &session_manager)
+            handle_request(&req, &None, &registry, &session_manager, &transport_manager, client_addr)
                 .await
                 .expect("handle ok");
 
@@ -524,8 +745,10 @@ mod tests {
             .expect("parse ok")
             .expect("complete");
 
+        let transport_manager = Arc::new(TransportManager::with_defaults());
+        let client_addr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
         let (resp, new_session) =
-            handle_request(&req, &None, &registry, &session_manager)
+            handle_request(&req, &None, &registry, &session_manager, &transport_manager, client_addr)
                 .await
                 .expect("handle ok");
 
@@ -560,9 +783,13 @@ mod tests {
             .expect("complete");
 
         let (resp, _) =
-            handle_request(&req, &Some(sid.clone()), &registry, &session_manager)
-                .await
-                .expect("handle ok");
+            {
+                let transport_manager = Arc::new(TransportManager::with_defaults());
+                let client_addr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+                handle_request(&req, &Some(sid.clone()), &registry, &session_manager, &transport_manager, client_addr)
+                    .await
+                    .expect("handle ok")
+            };
 
         assert_eq!(resp.status_code, 200);
         assert!(resp.headers.contains_key("Transport"));
@@ -590,9 +817,13 @@ mod tests {
             .expect("complete");
 
         let (resp, _) =
-            handle_request(&req, &Some(sid.clone()), &registry, &session_manager)
-                .await
-                .expect("handle ok");
+            {
+                let transport_manager = Arc::new(TransportManager::with_defaults());
+                let client_addr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+                handle_request(&req, &Some(sid.clone()), &registry, &session_manager, &transport_manager, client_addr)
+                    .await
+                    .expect("handle ok")
+            };
 
         assert_eq!(resp.status_code, 200);
         assert!(!session_manager.contains(&sid).await);
@@ -610,9 +841,13 @@ mod tests {
             .expect("complete");
 
         let (resp, _) =
-            handle_request(&req, &None, &registry, &session_manager)
-                .await
-                .expect("handle ok");
+            {
+                let transport_manager = Arc::new(TransportManager::with_defaults());
+                let client_addr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+                handle_request(&req, &None, &registry, &session_manager, &transport_manager, client_addr)
+                    .await
+                    .expect("handle ok")
+            };
 
         assert_eq!(resp.status_code, 404);
     }
@@ -631,9 +866,13 @@ mod tests {
             .expect("complete");
 
         let (resp, _) =
-            handle_request(&req, &None, &registry, &session_manager)
-                .await
-                .expect("handle ok");
+            {
+                let transport_manager = Arc::new(TransportManager::with_defaults());
+                let client_addr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+                handle_request(&req, &None, &registry, &session_manager, &transport_manager, client_addr)
+                    .await
+                    .expect("handle ok")
+            };
 
         assert_eq!(resp.status_code, 200);
         assert!(resp.body.is_some());
