@@ -44,31 +44,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentic-mtrx"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "mtrx-agent",
- "mtrx-api",
- "mtrx-core",
- "mtrx-live",
- "mtrx-platform",
- "mtrx-record",
- "mtrx-relay",
- "mtrx-server-hls",
- "mtrx-server-rtmp",
- "mtrx-server-rtsp",
- "mtrx-server-srt",
- "mtrx-server-webrtc",
- "serde_yaml",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2201,6 +2176,31 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "rawpointer",
+]
+
+[[package]]
+name = "neurorust-mtrx"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "mtrx-agent",
+ "mtrx-api",
+ "mtrx-core",
+ "mtrx-live",
+ "mtrx-platform",
+ "mtrx-record",
+ "mtrx-relay",
+ "mtrx-server-hls",
+ "mtrx-server-rtmp",
+ "mtrx-server-rtsp",
+ "mtrx-server-srt",
+ "mtrx-server-webrtc",
+ "serde_yaml",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

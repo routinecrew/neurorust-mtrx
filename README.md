@@ -1,4 +1,6 @@
-# Agentic MTRX
+# NeuroRust MTRX (Agentic MTRX)
+
+> Part of the **NeuroRust** family by RoutineCrew — [neurorust-gate](https://github.com/routinecrew/neurorust-gate) · [neurorust-guardian](https://github.com/routinecrew/neurorust-guardian) · [neurorust-entangle](https://github.com/routinecrew/neurorust-entangle) · [neurorust-rox](https://github.com/routinecrew/neurorust-rox) · [neurorust-mtrx](https://github.com/routinecrew/neurorust-mtrx)
 
 > AI-native media streaming engine — 미디어 스트림을 관찰하고, 판단하고, 행동하는 지능형 미디어 서버
 
@@ -54,4 +56,10 @@ RTSP · RTMP · HLS · WebRTC 스트림을 수신·릴레이하는 미디어 서
 
 ## License
 
-MIT License -- see [LICENSE](LICENSE) for details.
+[Functional Source License 1.1, Apache 2.0 Future License (FSL-1.1-ALv2)](LICENSE.md)
+
+- You may use, copy, modify and redistribute this software for any purpose **other than a Competing Use** — internal use, non-commercial education and research, and professional services to licensees are all permitted.
+- A **Competing Use** is making the software available to others in a commercial product or service that substitutes for it or offers substantially similar functionality.
+- Each version automatically becomes available under the Apache License 2.0 two years after it is released.
+- Code published before this license change remains under the license it was published with.
+- For commercial licensing, contact RoutineCrew.
