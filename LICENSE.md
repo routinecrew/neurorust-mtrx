@@ -6,7 +6,7 @@ FSL-1.1-ALv2
 
 ## Notice
 
-Copyright 2026 RoutineCrew
+Copyright 2026 RoutineCrew Co., Ltd. (루틴크루 주식회사)
 
 ## Terms and Conditions
 
